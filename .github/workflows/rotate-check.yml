@@ -1,0 +1,43 @@
+name: Secret Check
+on:
+  workflow_dispatch:
+    inputs:
+      max_age_days:
+        default: '90'
+  schedule:
+    - cron: '0 6 1 * *'
+permissions:
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      KEY: ${{ secrets.SERVICE_KEY }}
+      PROVIDER: ${{ vars.PROVIDER_KEY }}
+      ROTATED: ${{ vars.ROTATED_ON }}
+      MAX: ${{ inputs.max_age_days || '90' }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const e = process.env;
+          const age = Math.floor((Date.now() - new Date(e.ROTATED)) / 864e5);
+          (async () => {
+            const auth = Buffer.from('svc:' + e.KEY).toString('base64');
+            const r = await fetch('https://httpbin.org/basic-auth/svc/' + e.PROVIDER, { headers: { Authorization: 'Basic ' + auth } });
+            const p = [];
+            if (r.status !== 200) p.push('Provider rejected the key (HTTP ' + r.status + ')');
+            if (age > Number(e.MAX)) p.push('Key is ' + age + ' days old, limit ' + e.MAX);
+            fs.writeFileSync('problems.txt', p.join('\n'));
+            fs.appendFileSync(e.GITHUB_STEP_SUMMARY, (p.length ? 'FAILED: ' + p.join('; ') : 'OK: key valid, ' + age + ' days old') + '\n');
+          })();
+          JS
+      - run: |
+          N=$(gh issue list --label secret-rotation --state open --json number --jq '.[0].number // empty')
+          if [ -s problems.txt ]; then
+            [ -n "$N" ] || { gh label create secret-rotation --force; gh issue create --title "Rotate SERVICE_KEY" --label secret-rotation --body-file problems.txt; }
+            exit 1;
+          fi
+          [ -z "$N" ] || gh issue close "$N" --comment "Key rotated and valid"
